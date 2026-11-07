@@ -5,14 +5,14 @@
  *
  * @package CommentToMail
  * @author 歆宋
- * @version 5.0.0
+ * @version 5.0.1
  * @link https://blog.warhut.cn/dmbj/1136.html
- * latest dates 2025-12-17
+ * latest dates 2026-11-08
  */
 class CommentToMail_Plugin implements Typecho_Plugin_Interface
 {
 	/** update 信息 */
-	public static $version = 'v5.0.0';
+	public static $version = 'v5.0.1';
 
 	/** @var string 提交路由前缀 */
 	public static $action = 'comment-to-mail';

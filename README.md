@@ -33,6 +33,8 @@ CommentToMail 是一个基于 Typecho 博客系统的评论邮件提醒插件，
 - 可选开启不验证密钥模式（仅特殊环境使用）
 - 支持检查开发版本更新
 
+> ⚠️ **v5.0.1 是安全更新，所有使用 v5.0.0 及更早版本的站点必须升级**，详见下方 [安全公告](#安全公告v501-必修)。
+
 ### 📱 响应式设计
 - 现代化的 Apple 风格管理界面
 - 支持多种屏幕尺寸
@@ -156,7 +158,95 @@ A: 可以通过以下两种方式：
 ### Q: 如何自定义邮件模板？
 A: 进入控制台的「模板编辑」选项卡，选择要编辑的模板文件，修改后保存即可。
 
+## 安全公告（v5.0.1 必修）
+
+**v5.0.0 及更早版本存在一个严重漏洞：未授权的任意文件覆写，可直接导致站点被接管（getshell）。**
+
+### 漏洞摘要
+
+| 项目 | 说明 |
+| --- | --- |
+| 影响版本 | v5.0.0 及所有更早版本 |
+| 修复版本 | **v5.0.1** |
+| 前置条件 | 无。无需登录、无需密钥，匿名可打 |
+| 危害 | 覆写插件目录下任意已存在文件 → 写入 PHP 代码 → 远程代码执行 → 后台管理员权限 → 服务器权限 |
+| CVSS 3.1 | 9.8（Critical，AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H） |
+
+### 技术细节
+
+`Action::editTheme()` 直接由路由 `do=editTheme` 调用，全程没有 `$this->_user->pass()` 之类的身份校验，随后把用户提交的 `edit` 参数原样拼进路径：
+
+```php
+$path = $this->_dir . '/' . $file;   // $file 完全来自请求参数
+if (file_exists($path) && is_writeable($path)) {
+    $handle = fopen($path, 'wb');    // 内容也完全来自请求参数
+    fwrite($handle, $this->request->content);
+}
+```
+
+因此匿名攻击者可以：
+
+```
+POST /action/comment-to-mail?do=editTheme
+Content-Type: application/x-www-form-urlencoded
+
+do=editTheme&edit=../../themes/xxx/404.php&content=<?php system($_GET[0]); ?>
+```
+
+`file_exists()` 只能覆写已存在文件，但主题目录里可用的落点足够多。若 PHP 进程对 `usr/themes`、`usr/plugins` 有写权限，一条请求即可拿到代码执行。
+
+### v5.0.1 的修复内容
+
+1. **[SEC-FIX-1] 密钥比较改用 `hash_equals()`** — `deliverMail` 原用 `!=` 宽松比较，存在类型混淆与时间侧信道；同时拒绝空密钥。
+2. **[SEC-FIX-2] 队列反序列化限制可实例化类** — `unserialize($mailContent, array('allowed_classes' => array('stdClass')))`，切断 POP 链。
+3. **[SEC-FIX-3] `editTheme` 强制管理员身份** — 未登录/非管理员一律拒绝。
+4. **[SEC-FIX-4] 路径双重围栏** — `basename()` + 严格白名单（只允许 `owner.html`、`guest.html`）+ `realpath()` 前缀校验，目录穿越失效。
+5. **[SEC-FIX-5] 模板内容过滤** — 拒绝包含 `<?`、`<%` 等代码标记的内容，即使模板被 include 也不会执行。
+6. **[SEC-FIX-6] `testMail` / `editTheme` 统一 CSRF + 来源 + 方法校验** — 校验 `_` token（`md5(secret & authCode & uid & referer)`）、Referer 同源、请求方法必须为 POST。
+7. **[SEC-FIX-7] 后台表单自动携带 CSRF token** — 控制台「邮件测试」与「模板编辑」表单改用 `Widget_Security::index()` 生成带 token 的 action。
+8. **补齐 `processQueue()`** — 历史上 `Plugin.php` 注册了 `/commentToMailProcessQueue/` 路由但从未实现该方法，「开启不验证 key」选项是死功能；本次实现并由 `key` 或 `nonAuth` 选项控制。
+
+### 升级方法
+
+```bash
+cd /path/to/typecho/usr/plugins
+mv CommentToMail CommentToMail.bak          # 先备份
+# 上传 v5.0.1 的 CommentToMail 目录
+chown -R root:www-data CommentToMail
+find CommentToMail -type f -exec chmod 644 {} \;
+```
+
+然后在后台「插件管理」中停用再启用一次，让路由与钩子重新注册。
+
+### 升级后自检
+
+```bash
+# 应当返回 403（未授权被拒绝），而不是 500 或写入成功
+curl -i -X POST 'https://your-blog/action/comment-to-mail' \
+  -d 'do=editTheme&edit=guest.html&content=<p>x</p>'
+```
+
+### 补充加固建议
+
+插件修复只堵住这一条链。若站点曾被利用，还请一并检查：
+
+- `usr/themes`、`usr/plugins` 是否对 PHP 运行用户可写（**应设为只读**，用 SSH/rsync 部署代码）
+- PHP `open_basedir` 是否限制在站点目录内
+- `disable_functions` 是否移除 `exec`、`shell_exec`、`system`、`proc_open`、`popen` 等
+- nginx 是否禁止直接访问 `usr/(themes|plugins)/*.php`（Typecho 正常路由从不需要这些 URL）
+- 后台管理员列表是否有陌生账号，`authCode` 是否重置
+- 数据库中 `options` 表内的插件配置是否存有明文密钥（SMTP 密码、第三方 token 等），若有请轮换
+
 ## 更新日志
+
+### v5.0.1 (2026-11-08) — 安全更新，必须升级
+
+- **[严重] 修复未授权任意文件覆写（getshell）**：`editTheme` 增加管理员校验、路径白名单与 `realpath` 围栏、模板内容 PHP 标签过滤
+- **[重要] `testMail` / `editTheme` 增加 CSRF token、Referer 同源与 POST 方法校验**
+- **[重要] 邮件队列 `unserialize` 限制可实例化类，消除反序列化 POP 风险**
+- **[重要] `deliverMail` 密钥比较改用 `hash_equals()`，并拒绝空密钥**
+- 补齐历史遗留的 `processQueue()` 方法，`/commentToMailProcessQueue/` 路由现在真实可用
+- 控制台表单改用 `Widget_Security::index()` 生成带 token 的 action
 
 ### v5.0.0 (2025-12-17)
 - 优化了控制台界面，采用 Apple 风格设计

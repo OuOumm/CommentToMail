@@ -4,10 +4,10 @@
  * CommentToMail Plugin
  * 网页监控发送提醒邮件到博主或访客的邮箱
  * 二开：https://blog.warhut.cn/dmbj/1136.html
- * 
+ *
  * @copyright  Copyright (c) 2020 Byends (https://blog.uniartisan.com)
  * @license    GNU General Public License 3.0
- * @version    5.0.0
+ * @version    5.0.1
  */
 
 use PHPMailer\PHPMailer\PHPMailer;
@@ -38,15 +38,81 @@ class CommentToMail_Action extends Typecho_Widget implements Widget_Interface_Do
     /** @var  邮件内容信息 */
     private $_email;
 
+    /**
+     * 校验 key 是否合法
+     *
+     * [SEC-FIX-1] 原先用宽松比较 `$key != $this->_cfg->key`：
+     *  - 类型混淆（数组/布尔值传入时 `!=` 行为不可预期）
+     *  - 逐字节比较，存在计时侧信道
+     * 修复：强制字符串 + hash_equals 恒定时比较，并拒绝空 key 配置。
+     *
+     * @param mixed $key
+     * @return bool
+     */
+    private function checkKey($key)
+    {
+        $expect = (string) $this->_cfg->key;
+
+        if ('' === $expect || !is_string($key)) {
+            return false;
+        }
+
+        return hash_equals($expect, $key);
+    }
+
+    /**
+     * 处理邮件队列（后台 / 计划任务入口，需 key）
+     *
+     * @param string $key
+     * @return void
+     */
     public function deliverMail($key)
     {
-        if ($key != $this->_cfg->key) {
+        $this->init();
+
+        if (!$this->checkKey($key)) {
             $this->response->throwJson(array(
                 'result' => 0,
                 'msg' => 'No permission'
             ));
         }
 
+        $this->processMailQueue();
+    }
+
+    /**
+     * 无需 key 的队列入口（/commentToMailProcessQueue/）
+     *
+     * 该方法在 Plugin::activate() 注册了路由，但历史版本里从未实现，
+     * 后台「开启不验证 key」选项实际从未生效。此处补齐：
+     *  - 只有在后台显式勾选 nonAuth 时才允许匿名触发
+     *  - 未勾选时退化为「带 key 校验」，与 deliverMail 一致
+     *
+     * @return void
+     */
+    public function processQueue()
+    {
+        $this->init();
+
+        $nonAuth = is_array($this->_cfg->verify) && in_array('nonAuth', $this->_cfg->verify);
+
+        if (!$nonAuth && !$this->checkKey($this->request->get('key'))) {
+            $this->response->throwJson(array(
+                'result' => 0,
+                'msg' => 'No permission'
+            ));
+        }
+
+        $this->processMailQueue();
+    }
+
+    /**
+     * 队列发送主体
+     *
+     * @return void
+     */
+    private function processMailQueue()
+    {
         try {
             $mailQueue = $this->_db->fetchAll($this->_db->select('id', 'content')->from($this->_prefix . 'mail')
                 ->where('sent = ?', 0));
@@ -66,8 +132,11 @@ class CommentToMail_Action extends Typecho_Widget implements Widget_Interface_Do
                         continue;
                     }
 
-                    $mailInfo = unserialize($mailContent);
-                    if ($mailInfo === false) {
+                    // [SEC-FIX-2] 队列内容用 unserialize 还原，历史版本没有限制可实例化类，
+                    // 一旦队列数据被污染（例如 SQL 注入 / 后台写库）即可构造 POP 链。
+                    // 修复：只允许 stdClass（本插件写入队列时就是 (object) 数组）。
+                    $mailInfo = unserialize($mailContent, array('allowed_classes' => array('stdClass')));
+                    if (!is_object($mailInfo)) {
                         array_push($fail_id, $mail['id']);
                         continue;
                     }
@@ -425,12 +494,50 @@ class CommentToMail_Action extends Typecho_Widget implements Widget_Interface_Do
      */
     public function editTheme($file)
     {
+        // [SEC-FIX-3] 历史版本此方法没有任何身份校验：
+        // 任何人只要 POST /action/comment-to-mail?do=editTheme 即可覆写插件目录内已存在的任意文件。
+        // 修复：强制管理员权限（未登录 302 到登录页；已登录但非管理员 403）。
         $this->init();
+        if (!$this->_user->pass('administrator', true)) {
+            throw new Typecho_Widget_Exception(_t('禁止访问'), 403);
+        }
+
+        // [SEC-FIX-4] 历史版本直接拼接：$this->_dir . '/' . $file，
+        // 传入 ../../themes/xxx/404.php 即可穿出插件目录写任意可写文件（getshell 的落点）。
+        // 修复：先 basename 掐断目录部分，再做严格白名单，最后用 realpath 二次围栏。
+        $file = basename((string) $file);
+        $allowed = array('owner.html', 'guest.html');
+        if (!in_array($file, $allowed, true)) {
+            throw new Typecho_Widget_Exception(_t('您编辑的模板文件不存在'));
+        }
+
         $path = $this->_dir . '/' . $file;
 
-        if (file_exists($path) && is_writeable($path)) {
-            $handle = fopen($path, 'wb');
-            if ($handle && fwrite($handle, $this->request->content)) {
+        $baseDir = realpath($this->_dir);
+        $realPath = realpath($path);
+        if (
+            false === $baseDir || false === $realPath
+            || 0 !== strpos($realPath, $baseDir . DIRECTORY_SEPARATOR)
+        ) {
+            throw new Typecho_Widget_Exception(_t('您编辑的模板文件不存在'));
+        }
+
+        if (file_exists($realPath) && is_writeable($realPath)) {
+            // [SEC-FIX-5] 模板只应该是 HTML。历史版本允许写入任意内容，
+            // 即使路径被限制，写进 <?php 依然可以在被 include 时执行。
+            // 修复：拒绝一切 PHP / ASP 标签。
+            $content = (string) $this->request->content;
+            if (
+                false !== stripos($content, '<?')
+                || false !== stripos($content, '<%')
+                || preg_match('/<\?(php|=)?/i', $content)
+            ) {
+                $this->widget('Widget_Notice')->set(_t("文件 %s 含不允许的代码标记，已拒绝保存", $file), 'error');
+                $this->response->goBack();
+            }
+
+            $handle = fopen($realPath, 'wb');
+            if ($handle && fwrite($handle, $content)) {
                 fclose($handle);
                 $this->widget('Widget_Notice')->set(_t("文件 %s 的更改已经保存", $file), 'success');
             } else {
@@ -458,6 +565,47 @@ class CommentToMail_Action extends Typecho_Widget implements Widget_Interface_Do
     }
 
     /**
+     * 后台管理动作的统一守卫
+     *
+     * [SEC-FIX-6] testMail / editTheme 属于后台功能，历史版本只要知道 URL 就能匿名调用：
+     *  - testMail 可被当作开放发信器（用博主 SMTP 账号发垃圾邮件，直接导致邮箱被封）
+     *  - editTheme 即上面的任意文件覆写
+     * 修复：管理员身份 + CSRF token + 同源 Referer + POST 方法，四重校验。
+     *
+     * @return void
+     * @throws Typecho_Widget_Exception
+     */
+    private function guardAdminAction()
+    {
+        if (!$this->_user->pass('administrator', true)) {
+            throw new Typecho_Widget_Exception(_t('禁止访问'), 403);
+        }
+
+        // CSRF：与控制台表单里的 _ token 对应（token = md5(secret & authCode & uid & referer)）
+        $security = Typecho_Widget::widget('Widget_Security');
+        $expect   = $security->getToken((string) $this->request->getReferer());
+        $given    = (string) $this->request->get('_');
+
+        if ('' === $given || !hash_equals($expect, $given)) {
+            throw new Typecho_Widget_Exception(_t('非法请求，请刷新页面后重试'), 403);
+        }
+
+        // 同源校验，防止跨站表单直接打过来（token 之外的第二道锁）
+        $referer = (string) $this->request->getReferer();
+        $siteHost = parse_url((string) $this->_options->siteUrl, PHP_URL_HOST);
+        $refHost  = '' === $referer ? '' : parse_url($referer, PHP_URL_HOST);
+
+        if ('' === $referer || null === $refHost || strtolower((string) $refHost) !== strtolower((string) $siteHost)) {
+            throw new Typecho_Widget_Exception(_t('非法请求来源'), 403);
+        }
+
+        // 只接受 POST，避免被 <img src> / 预取之类的方式触发
+        if ('POST' !== strtoupper((string) $this->request->getServer('REQUEST_METHOD'))) {
+            throw new Typecho_Widget_Exception(_t('非法请求方法'), 403);
+        }
+    }
+
+    /**
      * action 入口
      *
      * @access public
@@ -466,6 +614,11 @@ class CommentToMail_Action extends Typecho_Widget implements Widget_Interface_Do
     public function action()
     {
         $this->init();
+
+        if ($this->request->is('do=testMail') || $this->request->is('do=editTheme')) {
+            $this->guardAdminAction();
+        }
+
         $this->on($this->request->is('do=testMail'))->testMail();
         $this->on($this->request->is('do=editTheme'))->editTheme($this->request->edit);
         $this->on($this->request->is('do=deliverMail'))->deliverMail($this->request->key);

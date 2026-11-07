@@ -113,8 +113,10 @@ class CommentToMail_Console extends Typecho_Widget
     {
         /** 构建表单 */
         $options = Typecho_Widget::widget('Widget_Options');
+        // [SEC-FIX-7] 表单地址带上 CSRF token（_ 参数），与 Action::guardAdminAction() 的校验对应
+        $actionUrl = Typecho_Widget::widget('Widget_Security')->getIndex('/action/' . CommentToMail_Plugin::$action);
         $form = new Typecho_Widget_Helper_Form(
-            Typecho_Common::url('/action/' . CommentToMail_Plugin::$action, $options->index),
+            $actionUrl,
             Typecho_Widget_Helper_Form::POST_METHOD
         );
 

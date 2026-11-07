@@ -132,7 +132,7 @@ $sentQueue = $db->fetchObject($db->select(array('COUNT(id)' => 'count'))->from($
                             <p class="apple-panel-description">修改邮件模板内容，支持HTML格式</p>
                         </div>
                         <div class="apple-panel-content">
-                            <form method="post" name="theme" id="theme" action="<?php $options->index('/action/' . CommentToMail_Plugin::$action); ?>">
+                            <form method="post" name="theme" id="theme" action="<?php Typecho_Widget::widget('Widget_Security')->index('/action/' . CommentToMail_Plugin::$action); ?>">
                                 <input type="hidden" name="do" value="editTheme" />
                                 <input type="hidden" name="edit" value="<?php echo $files->currentFile(); ?>" />
                                 
