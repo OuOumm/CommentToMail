@@ -11,6 +11,7 @@
 [![Typecho](https://img.shields.io/badge/Typecho-1.1%20%7C%201.2%20%7C%201.3-12b886?style=flat-square)](https://github.com/typecho/typecho)
 [![Transport](https://img.shields.io/badge/transport-SMTP%20only-2f6fed?style=flat-square)](#config)
 [![Tests](https://img.shields.io/badge/tests-php%20tests%2Fpush__check.php-12b886?style=flat-square)](#testing)
+[![License](https://img.shields.io/badge/license-MIT-2f6fed?style=flat-square)](LICENSE)
 
 **新评论通知博主 · 回复通知被回复者 · 审核结果通知评论者**
 
@@ -258,7 +259,7 @@ templates/guest.html   # 发给评论者（回复 / 审核结果） 绿色卡片
 - 固定请求 `https://api.github.com/repos/OuOumm/CommentToMail/releases/latest`，连接 3 秒 / 总 5 秒超时；优先 cURL，不可用时回退 `file_get_contents`。**两条路径都开启 TLS 证书校验**（旧版关闭了 `CURLOPT_SSL_VERIFYPEER`，这里不关），不跟随重定向。
 - 接口限流、网络不通、JSON 异常、cURL 缺失都只显示「暂时无法获取发布信息」与发布页链接，不抛异常、不刷错误日志、不影响表单保存。
 - 全部远端字段先按标量取值、去标签 / 去 CRLF / 限长，再 `htmlspecialchars` 输出；`html_url` 必须以 `https://github.com/` 开头，否则回退到固定发布页常量。
-- **不做版本大小结论**：`6.0.0` 是重构后的当前版本线，GitHub 上更高的 `v5.x` 标签属于上一代代码，因此只做信息展示，不弹「请更新」提示，也不做自动下载 / 自动升级。
+- **不做版本大小结论**：只展示「当前版本」与「仓库最新 release」两个事实，不判断是否过期、不弹「请更新」提示，也不做自动下载 / 自动升级。`6.0.0` 是从零重写的新版本线，与仓库里旧的 `v5.x` 标签不是同一套代码，单纯比较数字没有意义。
 - 不新增 Action / Route / Panel，不需要 API key，不写数据库、不写文件。
 
 > [!NOTE]
@@ -430,7 +431,16 @@ CLI 验证脚本，覆盖入参校验、收件人回退链、SMTP 就绪判定�
 
 ## 📄 许可
 
-原仓库未附带 `LICENSE` 文件，本次重构同样不新增许可声明。随附的 PHPMailer 6.6.0 三个文件均保留文件顶部的 LGPL-2.1 许可头。
+本项目采用 [MIT License](LICENSE) 开源。
+
+```text
+Copyright (c) 2026 歆宋 (OuOumm)
+```
+
+你可以自由使用、复制、修改、合并、出版、分发、再授权或出售本软件的副本，只需在所有副本或实质性部分中保留上述版权声明与本许可声明。软件按「原样」提供，不含任何形式的担保。
+
+> [!NOTE]
+> 随附的 `lib/PHPMailer/src/` 三个文件来自 [PHPMailer 6.6.0](https://github.com/PHPMailer/PHPMailer)，采用 **LGPL-2.1** 授权，并保留其文件顶部的原始许可头。它们作为独立的第三方库被本插件 `require` 引入，**不受本项目的 MIT 许可覆盖**；分发时请一并遵守其 LGPL-2.1 条款。
 
 ---
 
